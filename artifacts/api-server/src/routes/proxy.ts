@@ -38,6 +38,12 @@ function checkAuth(req: Router.Request, res: Router.Response): boolean {
   return true;
 }
 
+function flushRes(res: Router.Response) {
+  if (typeof (res as unknown as { flush?: () => void }).flush === "function") {
+    (res as unknown as { flush: () => void }).flush();
+  }
+}
+
 router.get("/models", (req, res) => {
   res.json({ object: "list", data: MODELS });
 });
@@ -45,14 +51,30 @@ router.get("/models", (req, res) => {
 router.post("/chat/completions", async (req, res) => {
   if (!checkAuth(req, res)) return;
 
-  const { model = "gpt-5.2", messages = [], stream = false, ...rest } = req.body as {
+  const {
+    model = "gpt-5.2",
+    messages = [],
+    stream = false,
+    thinking,
+    max_tokens,
+    ...rest
+  } = req.body as {
     model?: string;
     messages?: Array<{ role: string; content: string }>;
     stream?: boolean;
+    thinking?: { type: "enabled"; budget_tokens?: number };
+    max_tokens?: number;
     [key: string]: unknown;
   };
 
   const isAnthropic = model.startsWith("claude");
+
+  // Build Anthropic thinking config if requested
+  // budget_tokens must be >= 1024 and < max_tokens
+  const resolvedMaxTokens = max_tokens ?? 16000;
+  const thinkingConfig: Anthropic.ThinkingConfigParam | undefined = thinking?.type === "enabled"
+    ? { type: "enabled", budget_tokens: Math.max(1024, Math.min(thinking.budget_tokens ?? 10000, resolvedMaxTokens - 1)) }
+    : undefined;
 
   let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -66,9 +88,7 @@ router.post("/chat/completions", async (req, res) => {
 
       keepAliveInterval = setInterval(() => {
         res.write(": keepalive\n\n");
-        if (typeof (res as unknown as { flush?: () => void }).flush === "function") {
-          (res as unknown as { flush: () => void }).flush();
-        }
+        flushRes(res);
       }, 5000);
 
       req.on("close", () => {
@@ -85,29 +105,54 @@ router.post("/chat/completions", async (req, res) => {
         (m) => m.role === "user" || m.role === "assistant"
       ) as Anthropic.MessageParam[];
 
+      const anthropicParams: Anthropic.MessageCreateParamsNonStreaming = {
+        model,
+        max_tokens: resolvedMaxTokens,
+        ...(systemMessages ? { system: systemMessages } : {}),
+        ...(thinkingConfig ? { thinking: thinkingConfig } : {}),
+        messages: chatMessages,
+      };
+
       if (stream) {
-        const anthropicStream = anthropic.messages.stream({
-          model,
-          max_tokens: 8192,
-          ...(systemMessages ? { system: systemMessages } : {}),
-          messages: chatMessages,
-        });
+        const anthropicStream = anthropic.messages.stream(
+          anthropicParams as Anthropic.MessageStreamParams
+        );
 
         const chunkId = `chatcmpl-${Date.now()}`;
         const created = Math.floor(Date.now() / 1000);
 
         for await (const event of anthropicStream) {
-          if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-            const chunk = {
-              id: chunkId,
-              object: "chat.completion.chunk",
-              created,
-              model,
-              choices: [{ index: 0, delta: { content: event.delta.text }, finish_reason: null }],
-            };
-            res.write(`data: ${JSON.stringify(chunk)}\n\n`);
-            if (typeof (res as unknown as { flush?: () => void }).flush === "function") {
-              (res as unknown as { flush: () => void }).flush();
+          if (event.type === "content_block_delta") {
+            if (event.delta.type === "text_delta") {
+              // Regular text content → delta.content
+              const chunk = {
+                id: chunkId,
+                object: "chat.completion.chunk",
+                created,
+                model,
+                choices: [{
+                  index: 0,
+                  delta: { content: event.delta.text },
+                  finish_reason: null,
+                }],
+              };
+              res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+              flushRes(res);
+            } else if (event.delta.type === "thinking_delta") {
+              // Thinking content → delta.reasoning_content (recognized by CherryStudio)
+              const chunk = {
+                id: chunkId,
+                object: "chat.completion.chunk",
+                created,
+                model,
+                choices: [{
+                  index: 0,
+                  delta: { reasoning_content: event.delta.thinking },
+                  finish_reason: null,
+                }],
+              };
+              res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+              flushRes(res);
             }
           } else if (event.type === "message_stop") {
             const finalChunk = {
@@ -123,23 +168,38 @@ router.post("/chat/completions", async (req, res) => {
         }
         res.end();
       } else {
-        const response = await anthropic.messages.create({
-          model,
-          max_tokens: 8192,
-          ...(systemMessages ? { system: systemMessages } : {}),
-          messages: chatMessages,
-        });
+        const response = await anthropic.messages.create(anthropicParams);
 
-        const textContent = response.content.find((c) => c.type === "text");
-        const text = textContent && textContent.type === "text" ? textContent.text : "";
+        // Collect thinking and text blocks separately
+        let thinkingText = "";
+        let answerText = "";
+        for (const block of response.content) {
+          if (block.type === "thinking") {
+            thinkingText += block.thinking;
+          } else if (block.type === "text") {
+            answerText += block.text;
+          }
+        }
 
         res.json({
           id: `chatcmpl-${Date.now()}`,
           object: "chat.completion",
           created: Math.floor(Date.now() / 1000),
           model,
-          choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
-          usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+          choices: [{
+            index: 0,
+            message: {
+              role: "assistant",
+              content: answerText,
+              ...(thinkingText ? { reasoning_content: thinkingText } : {}),
+            },
+            finish_reason: "stop",
+          }],
+          usage: {
+            prompt_tokens: response.usage?.input_tokens ?? 0,
+            completion_tokens: response.usage?.output_tokens ?? 0,
+            total_tokens: (response.usage?.input_tokens ?? 0) + (response.usage?.output_tokens ?? 0),
+          },
         });
       }
     } else {
@@ -148,14 +208,13 @@ router.post("/chat/completions", async (req, res) => {
           model,
           messages: messages as OpenAI.ChatCompletionMessageParam[],
           stream: true,
+          ...(max_tokens !== undefined ? { max_completion_tokens: max_tokens } : {}),
           ...rest,
         } as OpenAI.ChatCompletionCreateParamsStreaming);
 
         for await (const chunk of openaiStream) {
           res.write(`data: ${JSON.stringify(chunk)}\n\n`);
-          if (typeof (res as unknown as { flush?: () => void }).flush === "function") {
-            (res as unknown as { flush: () => void }).flush();
-          }
+          flushRes(res);
         }
         res.write("data: [DONE]\n\n");
         res.end();
@@ -164,6 +223,7 @@ router.post("/chat/completions", async (req, res) => {
           model,
           messages: messages as OpenAI.ChatCompletionMessageParam[],
           stream: false,
+          ...(max_tokens !== undefined ? { max_completion_tokens: max_tokens } : {}),
           ...rest,
         } as OpenAI.ChatCompletionCreateParamsNonStreaming);
         res.json(response);
