@@ -14,6 +14,11 @@ const anthropic = new Anthropic({
   apiKey: process.env.AI_INTEGRATIONS_ANTHROPIC_API_KEY ?? "dummy",
 });
 
+// Models with "-thinking" suffix always have extended thinking enabled,
+// regardless of whether the client sends a thinking parameter.
+// The real Anthropic model name is the part before "-thinking".
+const THINKING_SUFFIX = "-thinking";
+
 const MODELS = [
   { id: "gpt-5.2", object: "model", owned_by: "openai" },
   { id: "gpt-5-mini", object: "model", owned_by: "openai" },
@@ -21,7 +26,9 @@ const MODELS = [
   { id: "o4-mini", object: "model", owned_by: "openai" },
   { id: "o3", object: "model", owned_by: "openai" },
   { id: "claude-opus-4-6", object: "model", owned_by: "anthropic" },
+  { id: "claude-opus-4-6-thinking", object: "model", owned_by: "anthropic" },
   { id: "claude-sonnet-4-6", object: "model", owned_by: "anthropic" },
+  { id: "claude-sonnet-4-6-thinking", object: "model", owned_by: "anthropic" },
   { id: "claude-haiku-4-5", object: "model", owned_by: "anthropic" },
 ];
 
@@ -51,14 +58,13 @@ router.get("/models", (req, res) => {
 router.post("/chat/completions", async (req, res) => {
   if (!checkAuth(req, res)) return;
 
-  // Log the full request body (keys + non-message fields) to diagnose client params
-  const bodyKeys = Object.keys(req.body ?? {});
+  // Log full request keys + params (excluding message content) for debugging
   const bodyPreview = { ...req.body };
-  if (bodyPreview.messages) bodyPreview.messages = `[${bodyPreview.messages.length} messages]`;
-  req.log.info({ bodyKeys, bodyPreview }, "proxy /v1/chat/completions request");
+  if (bodyPreview.messages) bodyPreview.messages = `[${(bodyPreview.messages as unknown[]).length} messages]`;
+  req.log.info({ bodyPreview }, "proxy /v1/chat/completions request");
 
   const {
-    model = "gpt-5.2",
+    model: rawModel = "gpt-5.2",
     messages = [],
     stream = false,
     thinking,
@@ -73,14 +79,26 @@ router.post("/chat/completions", async (req, res) => {
     [key: string]: unknown;
   };
 
+  // Detect "-thinking" suffix models — strip suffix, force thinking on
+  const forceThinking = rawModel.endsWith(THINKING_SUFFIX);
+  const model = forceThinking ? rawModel.slice(0, -THINKING_SUFFIX.length) : rawModel;
+
   const isAnthropic = model.startsWith("claude");
 
-  // Build Anthropic thinking config if requested
-  // budget_tokens must be >= 1024 and < max_tokens
+  // Build Anthropic thinking config:
+  // 1. Force-on for -thinking suffix models
+  // 2. Forward client-supplied thinking param
+  // 3. Off otherwise
   const resolvedMaxTokens = max_tokens ?? 16000;
-  const thinkingConfig: Anthropic.ThinkingConfigParam | undefined = thinking?.type === "enabled"
-    ? { type: "enabled", budget_tokens: Math.max(1024, Math.min(thinking.budget_tokens ?? 10000, resolvedMaxTokens - 1)) }
-    : undefined;
+  let thinkingConfig: Anthropic.ThinkingConfigParam | undefined;
+  if (forceThinking) {
+    thinkingConfig = { type: "enabled", budget_tokens: Math.min(10000, resolvedMaxTokens - 1) };
+  } else if (thinking?.type === "enabled") {
+    thinkingConfig = {
+      type: "enabled",
+      budget_tokens: Math.max(1024, Math.min(thinking.budget_tokens ?? 10000, resolvedMaxTokens - 1)),
+    };
+  }
 
   let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -130,12 +148,11 @@ router.post("/chat/completions", async (req, res) => {
         for await (const event of anthropicStream) {
           if (event.type === "content_block_delta") {
             if (event.delta.type === "text_delta") {
-              // Regular text content → delta.content
               const chunk = {
                 id: chunkId,
                 object: "chat.completion.chunk",
                 created,
-                model,
+                model: rawModel,
                 choices: [{
                   index: 0,
                   delta: { content: event.delta.text },
@@ -145,12 +162,12 @@ router.post("/chat/completions", async (req, res) => {
               res.write(`data: ${JSON.stringify(chunk)}\n\n`);
               flushRes(res);
             } else if (event.delta.type === "thinking_delta") {
-              // Thinking content → delta.reasoning_content (recognized by CherryStudio)
+              // reasoning_content is recognized by CherryStudio / Kelivo
               const chunk = {
                 id: chunkId,
                 object: "chat.completion.chunk",
                 created,
-                model,
+                model: rawModel,
                 choices: [{
                   index: 0,
                   delta: { reasoning_content: event.delta.thinking },
@@ -165,7 +182,7 @@ router.post("/chat/completions", async (req, res) => {
               id: chunkId,
               object: "chat.completion.chunk",
               created,
-              model,
+              model: rawModel,
               choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
             };
             res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
@@ -176,22 +193,18 @@ router.post("/chat/completions", async (req, res) => {
       } else {
         const response = await anthropic.messages.create(anthropicParams);
 
-        // Collect thinking and text blocks separately
         let thinkingText = "";
         let answerText = "";
         for (const block of response.content) {
-          if (block.type === "thinking") {
-            thinkingText += block.thinking;
-          } else if (block.type === "text") {
-            answerText += block.text;
-          }
+          if (block.type === "thinking") thinkingText += block.thinking;
+          else if (block.type === "text") answerText += block.text;
         }
 
         res.json({
           id: `chatcmpl-${Date.now()}`,
           object: "chat.completion",
           created: Math.floor(Date.now() / 1000),
-          model,
+          model: rawModel,
           choices: [{
             index: 0,
             message: {

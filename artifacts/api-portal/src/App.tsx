@@ -6,9 +6,11 @@ const MODELS = [
   { id: "gpt-5-nano", provider: "openai" },
   { id: "o4-mini", provider: "openai" },
   { id: "o3", provider: "openai" },
-  { id: "claude-opus-4-6", provider: "anthropic" },
-  { id: "claude-sonnet-4-6", provider: "anthropic" },
-  { id: "claude-haiku-4-5", provider: "anthropic" },
+  { id: "claude-opus-4-6", provider: "anthropic", thinking: false },
+  { id: "claude-opus-4-6-thinking", provider: "anthropic", thinking: true },
+  { id: "claude-sonnet-4-6", provider: "anthropic", thinking: false },
+  { id: "claude-sonnet-4-6-thinking", provider: "anthropic", thinking: true },
+  { id: "claude-haiku-4-5", provider: "anthropic", thinking: false },
 ];
 
 function useCopy(text: string, timeout = 1500) {
@@ -179,7 +181,7 @@ export default function App() {
                 style={{
                   display: "flex", alignItems: "center", gap: "8px",
                   background: "rgba(0,0,0,0.2)",
-                  border: `1px solid ${m.provider === "openai" ? "rgba(59,130,246,0.25)" : "rgba(249,115,22,0.25)"}`,
+                  border: `1px solid ${"thinking" in m && m.thinking ? "rgba(168,85,247,0.35)" : m.provider === "openai" ? "rgba(59,130,246,0.25)" : "rgba(249,115,22,0.25)"}`,
                   borderRadius: "8px",
                   padding: "8px 12px",
                 }}
@@ -192,6 +194,14 @@ export default function App() {
                 }}>
                   {m.provider === "openai" ? "OpenAI" : "Anthropic"}
                 </span>
+                {"thinking" in m && m.thinking && (
+                  <span style={{
+                    fontSize: "11px", fontWeight: 600,
+                    padding: "2px 7px", borderRadius: "4px",
+                    background: "rgba(168,85,247,0.2)",
+                    color: "#c084fc",
+                  }}>思考</span>
+                )}
                 <span style={{ fontFamily: "monospace", fontSize: "13px", color: "#e2e8f0" }}>{m.id}</span>
                 <CopyButton text={m.id} label="复制 ID" />
               </div>
