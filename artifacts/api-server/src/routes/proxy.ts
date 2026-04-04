@@ -51,6 +51,12 @@ router.get("/models", (req, res) => {
 router.post("/chat/completions", async (req, res) => {
   if (!checkAuth(req, res)) return;
 
+  // Log the full request body (keys + non-message fields) to diagnose client params
+  const bodyKeys = Object.keys(req.body ?? {});
+  const bodyPreview = { ...req.body };
+  if (bodyPreview.messages) bodyPreview.messages = `[${bodyPreview.messages.length} messages]`;
+  req.log.info({ bodyKeys, bodyPreview }, "proxy /v1/chat/completions request");
+
   const {
     model = "gpt-5.2",
     messages = [],
