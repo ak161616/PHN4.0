@@ -179,6 +179,18 @@ router.post("/chat/completions", async (req, res) => {
           content: toAnthropicContent(m.content),
         }));
 
+      // Log what we're actually sending to Anthropic
+      req.log.info({
+        anthropicModel: model,
+        thinking: !!thinkingConfig,
+        messageContentTypes: chatMessages.map((m) => ({
+          role: m.role,
+          contentBlocks: Array.isArray(m.content)
+            ? (m.content as Array<{ type: string }>).map((b) => b.type)
+            : typeof m.content,
+        })),
+      }, "sending to Anthropic");
+
       const anthropicParams: Anthropic.MessageCreateParamsNonStreaming = {
         model,
         max_tokens: resolvedMaxTokens,
@@ -194,10 +206,15 @@ router.post("/chat/completions", async (req, res) => {
 
         const chunkId = `chatcmpl-${Date.now()}`;
         const created = Math.floor(Date.now() / 1000);
+        let firstTextLogged = false;
 
         for await (const event of anthropicStream) {
           if (event.type === "content_block_delta") {
             if (event.delta.type === "text_delta") {
+              if (!firstTextLogged) {
+                req.log.info({ firstText: event.delta.text.slice(0, 200) }, "Anthropic first text chunk");
+                firstTextLogged = true;
+              }
               const chunk = {
                 id: chunkId,
                 object: "chat.completion.chunk",
@@ -300,6 +317,7 @@ router.post("/chat/completions", async (req, res) => {
     }
   } catch (err: unknown) {
     const error = err as { status?: number; message?: string; error?: unknown };
+    req.log.error({ status: error.status, message: error.message, error: error.error }, "proxy error");
     if (stream && !res.headersSent) {
       res.setHeader("Content-Type", "text/event-stream");
       res.flushHeaders();
