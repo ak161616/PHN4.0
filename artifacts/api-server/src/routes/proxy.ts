@@ -166,6 +166,9 @@ router.post("/chat/completions", async (req, res) => {
     };
   }
 
+  const STREAM_TIMEOUT_MS = Number(process.env.PROXY_STREAM_TIMEOUT_MS) || 280_000;
+  const requestStartTime = Date.now();
+
   let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
 
   try {
@@ -226,8 +229,15 @@ router.post("/chat/completions", async (req, res) => {
         const chunkId = `chatcmpl-${Date.now()}`;
         const created = Math.floor(Date.now() / 1000);
         let firstTextLogged = false;
+        let sentDone = false;
 
         for await (const event of anthropicStream) {
+          if (stream && Date.now() - requestStartTime > STREAM_TIMEOUT_MS) {
+            req.log.warn({ elapsed: Date.now() - requestStartTime }, "approaching platform timeout, ending stream gracefully");
+            try { anthropicStream.abort(); } catch {}
+            break;
+          }
+
           if (event.type === "content_block_delta") {
             if (event.delta.type === "text_delta") {
               if (!firstTextLogged) {
@@ -248,7 +258,6 @@ router.post("/chat/completions", async (req, res) => {
               res.write(`data: ${JSON.stringify(chunk)}\n\n`);
               flushRes(res);
             } else if (event.delta.type === "thinking_delta") {
-              // reasoning_content is recognized by CherryStudio / Kelivo
               const chunk = {
                 id: chunkId,
                 object: "chat.completion.chunk",
@@ -273,7 +282,20 @@ router.post("/chat/completions", async (req, res) => {
             };
             res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
             res.write("data: [DONE]\n\n");
+            sentDone = true;
           }
+        }
+
+        if (!sentDone) {
+          const finalChunk = {
+            id: chunkId,
+            object: "chat.completion.chunk",
+            created,
+            model: rawModel,
+            choices: [{ index: 0, delta: {}, finish_reason: "length" }],
+          };
+          res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
+          res.write("data: [DONE]\n\n");
         }
         res.end();
       } else {
@@ -317,9 +339,25 @@ router.post("/chat/completions", async (req, res) => {
           ...rest,
         } as OpenAI.ChatCompletionCreateParamsStreaming);
 
+        let oaiTimedOut = false;
         for await (const chunk of openaiStream) {
+          if (Date.now() - requestStartTime > STREAM_TIMEOUT_MS) {
+            req.log.warn({ elapsed: Date.now() - requestStartTime }, "approaching platform timeout, ending stream gracefully");
+            oaiTimedOut = true;
+            break;
+          }
           res.write(`data: ${JSON.stringify(chunk)}\n\n`);
           flushRes(res);
+        }
+        if (oaiTimedOut) {
+          const finalChunk = {
+            id: `chatcmpl-${Date.now()}`,
+            object: "chat.completion.chunk",
+            created: Math.floor(Date.now() / 1000),
+            model,
+            choices: [{ index: 0, delta: {}, finish_reason: "length" }],
+          };
+          res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
         }
         res.write("data: [DONE]\n\n");
         res.end();
