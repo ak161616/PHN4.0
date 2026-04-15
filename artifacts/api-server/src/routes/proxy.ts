@@ -63,6 +63,12 @@ router.post("/chat/completions", async (req, res) => {
   if (bodyPreview.messages) bodyPreview.messages = `[${(bodyPreview.messages as unknown[]).length} messages]`;
   req.log.info({ bodyPreview }, "proxy /v1/chat/completions request");
 
+  type OAIContentPart =
+    | { type: "text"; text: string }
+    | { type: "image_url"; image_url: { url: string; detail?: string } };
+
+  type OAIMessage = { role: string; content: string | OAIContentPart[] };
+
   const {
     model: rawModel = "gpt-5.2",
     messages = [],
@@ -72,12 +78,44 @@ router.post("/chat/completions", async (req, res) => {
     ...rest
   } = req.body as {
     model?: string;
-    messages?: Array<{ role: string; content: string }>;
+    messages?: OAIMessage[];
     stream?: boolean;
     thinking?: { type: "enabled"; budget_tokens?: number };
     max_tokens?: number;
     [key: string]: unknown;
   };
+
+  // Convert an OpenAI content part array to Anthropic content blocks.
+  function toAnthropicContent(content: string | OAIContentPart[]): Anthropic.ContentBlockParam[] {
+    if (typeof content === "string") {
+      return [{ type: "text", text: content }];
+    }
+    return content.map((part): Anthropic.ContentBlockParam => {
+      if (part.type === "text") {
+        return { type: "text", text: part.text };
+      }
+      // image_url -> Anthropic image block
+      const url = part.image_url.url;
+      if (url.startsWith("data:")) {
+        // data:<media_type>;base64,<data>
+        const [header, data] = url.split(",", 2);
+        const mediaType = header.replace("data:", "").replace(";base64", "") as
+          | "image/jpeg"
+          | "image/png"
+          | "image/gif"
+          | "image/webp";
+        return {
+          type: "image",
+          source: { type: "base64", media_type: mediaType, data },
+        };
+      }
+      // Regular URL
+      return {
+        type: "image",
+        source: { type: "url", url },
+      };
+    });
+  }
 
   // Detect "-thinking" suffix models — strip suffix, force thinking on
   const forceThinking = rawModel.endsWith(THINKING_SUFFIX);
@@ -121,13 +159,16 @@ router.post("/chat/completions", async (req, res) => {
     }
 
     if (isAnthropic) {
-      const systemMessages = (messages as Array<{ role: string; content: string }>)
+      const systemMessages = messages
         .filter((m) => m.role === "system")
-        .map((m) => m.content)
+        .map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("")))
         .join("\n");
-      const chatMessages = (messages as Array<{ role: string; content: string }>).filter(
-        (m) => m.role === "user" || m.role === "assistant"
-      ) as Anthropic.MessageParam[];
+      const chatMessages: Anthropic.MessageParam[] = messages
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: toAnthropicContent(m.content),
+        }));
 
       const anthropicParams: Anthropic.MessageCreateParamsNonStreaming = {
         model,
