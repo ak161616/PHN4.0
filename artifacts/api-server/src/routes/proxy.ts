@@ -153,7 +153,7 @@ router.post("/chat/completions", async (req, res) => {
   // 1. Force-on for -thinking suffix models
   // 2. Forward client-supplied thinking param
   // 3. Off otherwise
-  const resolvedMaxTokens = max_tokens ?? 16000;
+  const resolvedMaxTokens = max_tokens ?? 32000;
   let thinkingConfig: Anthropic.ThinkingConfigParam | undefined;
   if (forceThinking) {
     thinkingConfig = { type: "enabled", budget_tokens: Math.min(10000, resolvedMaxTokens - 1) };
