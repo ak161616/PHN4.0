@@ -7,11 +7,13 @@ const router = Router();
 const openai = new OpenAI({
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY ?? "dummy",
+  timeout: 30 * 60 * 1000,
 });
 
 const anthropic = new Anthropic({
   baseURL: process.env.AI_INTEGRATIONS_ANTHROPIC_BASE_URL,
   apiKey: process.env.AI_INTEGRATIONS_ANTHROPIC_API_KEY ?? "dummy",
+  timeout: 30 * 60 * 1000,
 });
 
 // Models with "-thinking" suffix always have extended thinking enabled,
