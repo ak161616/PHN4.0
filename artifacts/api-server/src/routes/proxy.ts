@@ -60,7 +60,16 @@ router.post("/chat/completions", async (req, res) => {
 
   // Log full request keys + params (excluding message content) for debugging
   const bodyPreview = { ...req.body };
-  if (bodyPreview.messages) bodyPreview.messages = `[${(bodyPreview.messages as unknown[]).length} messages]`;
+  const rawMessages = req.body.messages as Array<{ role: string; content: unknown }> | undefined;
+  if (rawMessages) {
+    bodyPreview.messages = rawMessages.map((m) => ({
+      role: m.role,
+      contentType: Array.isArray(m.content)
+        ? `array[${(m.content as unknown[]).length}]: ${(m.content as Array<{ type: string }>).map((p) => p.type).join(",")}`
+        : typeof m.content,
+      contentLength: typeof m.content === "string" ? m.content.length : undefined,
+    }));
+  }
   req.log.info({ bodyPreview }, "proxy /v1/chat/completions request");
 
   type OAIContentPart =
