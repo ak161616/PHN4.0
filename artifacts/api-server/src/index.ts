@@ -15,7 +15,7 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-const server = app.listen(port, (err) => {
+app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");
     process.exit(1);
@@ -23,7 +23,3 @@ const server = app.listen(port, (err) => {
 
   logger.info({ port }, "Server listening");
 });
-
-server.timeout = 0;
-server.keepAliveTimeout = 0;
-server.headersTimeout = 0;
