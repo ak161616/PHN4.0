@@ -17,6 +17,26 @@ env = { "CI" = "true" }
 [workflows]
 runButton = "Project"
 
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Cloudflare Tunnel"
+
+[[workflows.workflow]]
+name = "Cloudflare Tunnel"
+author = "agent"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "/home/runner/workspace/.local/bin/cloudflared tunnel run --protocol http2 --token $CLOUDFLARE_TUNNEL_TOKEN"
+
 [agent]
 stack = "PNPM_WORKSPACE"
 expertMode = true
