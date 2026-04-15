@@ -94,6 +94,25 @@ router.post("/chat/completions", async (req, res) => {
     [key: string]: unknown;
   };
 
+  // Detect actual image media type from base64 data magic bytes,
+  // ignoring whatever MIME type the client declared (they often mismatch).
+  function detectMediaType(base64Data: string): "image/jpeg" | "image/png" | "image/gif" | "image/webp" {
+    const prefix = base64Data.slice(0, 12);
+    if (prefix.startsWith("/9j/")) return "image/jpeg";
+    if (prefix.startsWith("iVBOR")) return "image/png";
+    if (prefix.startsWith("R0lGOD")) return "image/gif";
+    if (prefix.startsWith("UklGR")) return "image/webp";
+    // Fallback: decode first 4 bytes and check magic numbers
+    try {
+      const bytes = Buffer.from(base64Data.slice(0, 16), "base64");
+      if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+      if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
+      if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return "image/webp";
+    } catch { /* ignore */ }
+    return "image/jpeg"; // safe default
+  }
+
   // Convert an OpenAI content part array to Anthropic content blocks.
   function toAnthropicContent(content: string | OAIContentPart[]): Anthropic.ContentBlockParam[] {
     if (typeof content === "string") {
@@ -107,12 +126,10 @@ router.post("/chat/completions", async (req, res) => {
       const url = part.image_url.url;
       if (url.startsWith("data:")) {
         // data:<media_type>;base64,<data>
-        const [header, data] = url.split(",", 2);
-        const mediaType = header.replace("data:", "").replace(";base64", "") as
-          | "image/jpeg"
-          | "image/png"
-          | "image/gif"
-          | "image/webp";
+        const commaIdx = url.indexOf(",");
+        const data = url.slice(commaIdx + 1);
+        // Auto-detect the real media type from image magic bytes
+        const mediaType = detectMediaType(data);
         return {
           type: "image",
           source: { type: "base64", media_type: mediaType, data },
