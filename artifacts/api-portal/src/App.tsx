@@ -6,6 +6,8 @@ const MODELS = [
   { id: "gpt-5-nano", provider: "openai" },
   { id: "o4-mini", provider: "openai" },
   { id: "o3", provider: "openai" },
+  { id: "claude-opus-4-7", provider: "anthropic", thinking: false },
+  { id: "claude-opus-4-7-thinking", provider: "anthropic", thinking: true },
   { id: "claude-opus-4-6", provider: "anthropic", thinking: false },
   { id: "claude-opus-4-6-thinking", provider: "anthropic", thinking: true },
   { id: "claude-sonnet-4-6", provider: "anthropic", thinking: false },

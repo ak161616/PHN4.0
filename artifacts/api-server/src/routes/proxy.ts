@@ -27,6 +27,8 @@ const MODELS = [
   { id: "gpt-5-nano", object: "model", owned_by: "openai" },
   { id: "o4-mini", object: "model", owned_by: "openai" },
   { id: "o3", object: "model", owned_by: "openai" },
+  { id: "claude-opus-4-7", object: "model", owned_by: "anthropic" },
+  { id: "claude-opus-4-7-thinking", object: "model", owned_by: "anthropic" },
   { id: "claude-opus-4-6", object: "model", owned_by: "anthropic" },
   { id: "claude-opus-4-6-thinking", object: "model", owned_by: "anthropic" },
   { id: "claude-sonnet-4-6", object: "model", owned_by: "anthropic" },
