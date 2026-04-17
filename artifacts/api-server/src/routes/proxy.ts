@@ -163,18 +163,18 @@ router.post("/chat/completions", async (req, res) => {
   // 3. Off otherwise
   const resolvedMaxTokens = max_tokens ?? 32000;
   let thinkingConfig: Anthropic.ThinkingConfigParam | undefined;
-  let outputConfig: { effort: "low" | "medium" | "high" } | undefined;
+  let outputConfig: { effort: "low" | "medium" | "high" | "xhigh" | "max" } | undefined;
   if (forceThinking) {
     if (useAdaptiveThinking) {
       thinkingConfig = { type: "adaptive" } as Anthropic.ThinkingConfigParam;
-      outputConfig = { effort: "high" };
+      outputConfig = { effort: "max" };
     } else {
       thinkingConfig = { type: "enabled", budget_tokens: Math.min(10000, resolvedMaxTokens - 1) };
     }
   } else if (thinking?.type === "enabled") {
     if (useAdaptiveThinking) {
       thinkingConfig = { type: "adaptive" } as Anthropic.ThinkingConfigParam;
-      outputConfig = { effort: "medium" };
+      outputConfig = { effort: "high" };
     } else {
       thinkingConfig = {
         type: "enabled",
