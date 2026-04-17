@@ -153,19 +153,34 @@ router.post("/chat/completions", async (req, res) => {
 
   const isAnthropic = model.startsWith("claude");
 
+  // Claude 4.7+ uses a new thinking API: thinking.type="adaptive" plus
+  // output_config.effort instead of the old enabled+budget_tokens form.
+  const useAdaptiveThinking = /claude-(?:opus|sonnet|haiku)-4-(?:[7-9]|\d{2,})/.test(model);
+
   // Build Anthropic thinking config:
   // 1. Force-on for -thinking suffix models
   // 2. Forward client-supplied thinking param
   // 3. Off otherwise
   const resolvedMaxTokens = max_tokens ?? 32000;
   let thinkingConfig: Anthropic.ThinkingConfigParam | undefined;
+  let outputConfig: { effort: "low" | "medium" | "high" } | undefined;
   if (forceThinking) {
-    thinkingConfig = { type: "enabled", budget_tokens: Math.min(10000, resolvedMaxTokens - 1) };
+    if (useAdaptiveThinking) {
+      thinkingConfig = { type: "adaptive" } as Anthropic.ThinkingConfigParam;
+      outputConfig = { effort: "high" };
+    } else {
+      thinkingConfig = { type: "enabled", budget_tokens: Math.min(10000, resolvedMaxTokens - 1) };
+    }
   } else if (thinking?.type === "enabled") {
-    thinkingConfig = {
-      type: "enabled",
-      budget_tokens: Math.max(1024, Math.min(thinking.budget_tokens ?? 10000, resolvedMaxTokens - 1)),
-    };
+    if (useAdaptiveThinking) {
+      thinkingConfig = { type: "adaptive" } as Anthropic.ThinkingConfigParam;
+      outputConfig = { effort: "medium" };
+    } else {
+      thinkingConfig = {
+        type: "enabled",
+        budget_tokens: Math.max(1024, Math.min(thinking.budget_tokens ?? 10000, resolvedMaxTokens - 1)),
+      };
+    }
   }
 
   let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
@@ -217,8 +232,9 @@ router.post("/chat/completions", async (req, res) => {
         max_tokens: resolvedMaxTokens,
         ...(systemMessages ? { system: systemMessages } : {}),
         ...(thinkingConfig ? { thinking: thinkingConfig } : {}),
+        ...(outputConfig ? { output_config: outputConfig } : {}),
         messages: chatMessages,
-      };
+      } as Anthropic.MessageCreateParamsNonStreaming;
 
       if (stream) {
         const anthropicStream = anthropic.messages.stream(
