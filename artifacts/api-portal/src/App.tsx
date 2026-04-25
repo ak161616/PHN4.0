@@ -13,6 +13,10 @@ const MODELS = [
   { id: "claude-sonnet-4-6", provider: "anthropic", thinking: false },
   { id: "claude-sonnet-4-6-thinking", provider: "anthropic", thinking: true },
   { id: "claude-haiku-4-5", provider: "anthropic", thinking: false },
+  { id: "openai/gpt-5.5", provider: "openrouter" },
+  { id: "openai/gpt-5.5-pro", provider: "openrouter" },
+  { id: "deepseek/deepseek-v4-pro", provider: "openrouter" },
+  { id: "deepseek/deepseek-v4-flash", provider: "openrouter" },
 ];
 
 function useCopy(text: string, timeout = 1500) {

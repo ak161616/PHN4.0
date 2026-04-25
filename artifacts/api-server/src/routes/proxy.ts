@@ -16,6 +16,21 @@ const anthropic = new Anthropic({
   timeout: 30 * 60 * 1000,
 });
 
+const openrouter = new OpenAI({
+  baseURL: process.env.AI_INTEGRATIONS_OPENROUTER_BASE_URL,
+  apiKey: process.env.AI_INTEGRATIONS_OPENROUTER_API_KEY ?? "dummy",
+  timeout: 30 * 60 * 1000,
+});
+
+// Models routed through OpenRouter (slash format: <provider>/<model>).
+// These get the `reasoning` field forwarded so CherryStudio/Kelivo can render CoT.
+const OPENROUTER_MODELS = new Set([
+  "openai/gpt-5.5",
+  "openai/gpt-5.5-pro",
+  "deepseek/deepseek-v4-pro",
+  "deepseek/deepseek-v4-flash",
+]);
+
 // Models with "-thinking" suffix always have extended thinking enabled,
 // regardless of whether the client sends a thinking parameter.
 // The real Anthropic model name is the part before "-thinking".
@@ -34,6 +49,10 @@ const MODELS = [
   { id: "claude-sonnet-4-6", object: "model", owned_by: "anthropic" },
   { id: "claude-sonnet-4-6-thinking", object: "model", owned_by: "anthropic" },
   { id: "claude-haiku-4-5", object: "model", owned_by: "anthropic" },
+  { id: "openai/gpt-5.5", object: "model", owned_by: "openrouter" },
+  { id: "openai/gpt-5.5-pro", object: "model", owned_by: "openrouter" },
+  { id: "deepseek/deepseek-v4-pro", object: "model", owned_by: "openrouter" },
+  { id: "deepseek/deepseek-v4-flash", object: "model", owned_by: "openrouter" },
 ];
 
 function checkAuth(req: Router.Request, res: Router.Response): boolean {
@@ -152,6 +171,7 @@ router.post("/chat/completions", async (req, res) => {
   const model = forceThinking ? rawModel.slice(0, -THINKING_SUFFIX.length) : rawModel;
 
   const isAnthropic = model.startsWith("claude");
+  const isOpenRouter = OPENROUTER_MODELS.has(model);
 
   // Claude 4.7+ uses a new thinking API: thinking.type="adaptive" plus
   // output_config.effort instead of the old enabled+budget_tokens form.
@@ -324,6 +344,62 @@ router.post("/chat/completions", async (req, res) => {
             total_tokens: (response.usage?.input_tokens ?? 0) + (response.usage?.output_tokens ?? 0),
           },
         });
+      }
+    } else if (isOpenRouter) {
+      // OpenRouter: forward via OpenAI-compatible client and remap the
+      // `reasoning` field so reasoning_content shows as a chain-of-thought
+      // in CherryStudio / Kelivo. Ask the upstream for a medium reasoning
+      // effort by default; clients may override with their own `reasoning`.
+      const reasoningParam = (rest as { reasoning?: unknown }).reasoning ?? { effort: "medium" };
+      const restWithoutReasoning = { ...rest } as Record<string, unknown>;
+      delete restWithoutReasoning.reasoning;
+
+      const orParams = {
+        model,
+        messages: messages as OpenAI.ChatCompletionMessageParam[],
+        ...(max_tokens !== undefined ? { max_tokens } : {}),
+        reasoning: reasoningParam,
+        ...restWithoutReasoning,
+      };
+
+      if (stream) {
+        const orStream = await openrouter.chat.completions.create({
+          ...orParams,
+          stream: true,
+        } as unknown as OpenAI.ChatCompletionCreateParamsStreaming);
+
+        for await (const chunk of orStream) {
+          // Copy delta.reasoning -> delta.reasoning_content for downstream UIs.
+          const choices = (chunk as { choices?: Array<{ delta?: Record<string, unknown> }> }).choices;
+          if (choices) {
+            for (const c of choices) {
+              const reasoning = c.delta?.reasoning;
+              if (typeof reasoning === "string" && reasoning.length > 0 && c.delta) {
+                c.delta.reasoning_content = reasoning;
+              }
+            }
+          }
+          res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+          flushRes(res);
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      } else {
+        const response = await openrouter.chat.completions.create({
+          ...orParams,
+          stream: false,
+        } as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming);
+        // Mirror message.reasoning -> message.reasoning_content in non-stream too.
+        const choices = (response as { choices?: Array<{ message?: Record<string, unknown> }> }).choices;
+        if (choices) {
+          for (const c of choices) {
+            const reasoning = c.message?.reasoning;
+            if (typeof reasoning === "string" && reasoning.length > 0 && c.message) {
+              c.message.reasoning_content = reasoning;
+            }
+          }
+        }
+        res.json(response);
       }
     } else {
       if (stream) {
