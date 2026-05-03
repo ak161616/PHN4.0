@@ -268,13 +268,34 @@ router.post("/chat/completions", async (req, res) => {
         })),
       }, "sending to Anthropic");
 
-      // Pass through any extra Anthropic-native fields the client sent:
-      // temperature, top_p, top_k, stop_sequences, tools, tool_choice,
-      // metadata, service_tier, betas, etc. Our computed fields below
-      // (model / max_tokens / system / thinking / output_config / messages)
-      // take precedence so we never get overridden by client-side values.
+      // Whitelist Anthropic-native fields. We can NOT do `...rest` here
+      // because OpenAI clients (CherryStudio/Kelivo) routinely send
+      // OpenAI-only fields like stream_options, frequency_penalty,
+      // response_format, etc. that Anthropic rejects with a 400.
+      const r = rest as Record<string, unknown>;
+      const anthropicAllowed: Record<string, unknown> = {};
+      for (const k of [
+        "temperature", "top_p", "top_k", "stop_sequences",
+        "tools", "tool_choice", "metadata", "service_tier", "betas",
+      ]) {
+        if (r[k] !== undefined) anthropicAllowed[k] = r[k];
+      }
+      // Claude 4.7+ deprecates `temperature` entirely; older Claude models
+      // with thinking enabled require temperature=1 (and reject top_p too).
+      // Strip both silently in those cases so OpenAI clients with default
+      // sliders just work instead of getting upstream 400s.
+      if (useAdaptiveThinking || thinkingConfig) {
+        delete anthropicAllowed.temperature;
+        delete anthropicAllowed.top_p;
+      }
+      // All Claude models reject having `temperature` AND `top_p` set at the
+      // same time. OpenAI clients send both by default — drop top_p and keep
+      // temperature (the more commonly tuned knob).
+      if (anthropicAllowed.temperature !== undefined && anthropicAllowed.top_p !== undefined) {
+        delete anthropicAllowed.top_p;
+      }
       const anthropicParams: Anthropic.MessageCreateParamsNonStreaming = {
-        ...(rest as Record<string, unknown>),
+        ...anthropicAllowed,
         model,
         max_tokens: resolvedMaxTokens,
         ...(systemMessages ? { system: systemMessages } : {}),
@@ -617,13 +638,26 @@ router.post("/chat/completions", async (req, res) => {
         res.json(response);
       }
     } else {
+      // OpenAI reasoning models (gpt-5*, o-series) reject any non-default
+      // sampling params: temperature/top_p/frequency_penalty/presence_penalty
+      // must be omitted or =default, otherwise the upstream returns 400.
+      // Strip them silently so OpenAI clients with default sliders just work.
+      const isReasoningModel = /^(?:gpt-5|o\d)/.test(model);
+      const oaiRest = { ...rest } as Record<string, unknown>;
+      if (isReasoningModel) {
+        delete oaiRest.temperature;
+        delete oaiRest.top_p;
+        delete oaiRest.frequency_penalty;
+        delete oaiRest.presence_penalty;
+      }
+
       if (stream) {
         const openaiStream = await openai.chat.completions.create({
           model,
           messages: messages as OpenAI.ChatCompletionMessageParam[],
           stream: true,
           ...(max_tokens !== undefined ? { max_completion_tokens: max_tokens } : {}),
-          ...rest,
+          ...oaiRest,
         } as OpenAI.ChatCompletionCreateParamsStreaming);
 
         for await (const chunk of openaiStream) {
@@ -638,7 +672,7 @@ router.post("/chat/completions", async (req, res) => {
           messages: messages as OpenAI.ChatCompletionMessageParam[],
           stream: false,
           ...(max_tokens !== undefined ? { max_completion_tokens: max_tokens } : {}),
-          ...rest,
+          ...oaiRest,
         } as OpenAI.ChatCompletionCreateParamsNonStreaming);
         res.json(response);
       }
