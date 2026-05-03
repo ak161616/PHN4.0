@@ -247,7 +247,13 @@ router.post("/chat/completions", async (req, res) => {
         })),
       }, "sending to Anthropic");
 
+      // Pass through any extra Anthropic-native fields the client sent:
+      // temperature, top_p, top_k, stop_sequences, tools, tool_choice,
+      // metadata, service_tier, betas, etc. Our computed fields below
+      // (model / max_tokens / system / thinking / output_config / messages)
+      // take precedence so we never get overridden by client-side values.
       const anthropicParams: Anthropic.MessageCreateParamsNonStreaming = {
+        ...(rest as Record<string, unknown>),
         model,
         max_tokens: resolvedMaxTokens,
         ...(systemMessages ? { system: systemMessages } : {}),
