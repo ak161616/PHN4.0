@@ -4,26 +4,34 @@ import Anthropic from "@anthropic-ai/sdk";
 
 const router = Router();
 
+// Replit AI Integrations proxy runs on a fixed local port inside every Repl
+// container. The "API key" values are public dummy placeholders — real auth
+// happens through the Replit account context at the localhost proxy. So it's
+// safe to hardcode these as defaults; remixers won't have to re-fill secrets.
+// Env vars still take precedence if Replit ever changes the layout.
+const MODELFARM_BASE = "http://localhost:1106/modelfarm";
+const MODELFARM_DUMMY_KEY = "_DUMMY_API_KEY_";
+
 const openai = new OpenAI({
-  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
-  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY ?? "dummy",
+  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL ?? `${MODELFARM_BASE}/openai`,
+  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY ?? MODELFARM_DUMMY_KEY,
   timeout: 30 * 60 * 1000,
 });
 
 const anthropic = new Anthropic({
-  baseURL: process.env.AI_INTEGRATIONS_ANTHROPIC_BASE_URL,
-  apiKey: process.env.AI_INTEGRATIONS_ANTHROPIC_API_KEY ?? "dummy",
+  baseURL: process.env.AI_INTEGRATIONS_ANTHROPIC_BASE_URL ?? `${MODELFARM_BASE}/anthropic`,
+  apiKey: process.env.AI_INTEGRATIONS_ANTHROPIC_API_KEY ?? MODELFARM_DUMMY_KEY,
   timeout: 30 * 60 * 1000,
 });
 
 const openrouter = new OpenAI({
-  baseURL: process.env.AI_INTEGRATIONS_OPENROUTER_BASE_URL,
-  apiKey: process.env.AI_INTEGRATIONS_OPENROUTER_API_KEY ?? "dummy",
+  baseURL: process.env.AI_INTEGRATIONS_OPENROUTER_BASE_URL ?? `${MODELFARM_BASE}/openrouter`,
+  apiKey: process.env.AI_INTEGRATIONS_OPENROUTER_API_KEY ?? MODELFARM_DUMMY_KEY,
   timeout: 30 * 60 * 1000,
 });
 
-const GEMINI_BASE_URL = process.env.AI_INTEGRATIONS_GEMINI_BASE_URL ?? "";
-const GEMINI_API_KEY = process.env.AI_INTEGRATIONS_GEMINI_API_KEY ?? "dummy";
+const GEMINI_BASE_URL = process.env.AI_INTEGRATIONS_GEMINI_BASE_URL ?? `${MODELFARM_BASE}/gemini`;
+const GEMINI_API_KEY = process.env.AI_INTEGRATIONS_GEMINI_API_KEY ?? MODELFARM_DUMMY_KEY;
 
 // Models routed through OpenRouter (slash format: <provider>/<model>).
 // These get the `reasoning` field forwarded so CherryStudio/Kelivo can render CoT.
