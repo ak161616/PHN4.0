@@ -22,6 +22,9 @@ const openrouter = new OpenAI({
   timeout: 30 * 60 * 1000,
 });
 
+const GEMINI_BASE_URL = process.env.AI_INTEGRATIONS_GEMINI_BASE_URL ?? "";
+const GEMINI_API_KEY = process.env.AI_INTEGRATIONS_GEMINI_API_KEY ?? "dummy";
+
 // Models routed through OpenRouter (slash format: <provider>/<model>).
 // These get the `reasoning` field forwarded so CherryStudio/Kelivo can render CoT.
 const OPENROUTER_MODELS = new Set([
@@ -29,6 +32,12 @@ const OPENROUTER_MODELS = new Set([
   "openai/gpt-5.5-pro",
   "deepseek/deepseek-v4-pro",
   "deepseek/deepseek-v4-flash",
+  "anthropic/claude-opus-4.7",
+]);
+
+// Models routed through the native Gemini API (different request/response shape).
+const GEMINI_MODELS = new Set([
+  "gemini-3.1-pro-preview",
 ]);
 
 // Models with "-thinking" suffix always have extended thinking enabled,
@@ -37,6 +46,7 @@ const OPENROUTER_MODELS = new Set([
 const THINKING_SUFFIX = "-thinking";
 
 const MODELS = [
+  { id: "gpt-5.5", object: "model", owned_by: "openai" },
   { id: "gpt-5.2", object: "model", owned_by: "openai" },
   { id: "gpt-5-mini", object: "model", owned_by: "openai" },
   { id: "gpt-5-nano", object: "model", owned_by: "openai" },
@@ -53,6 +63,8 @@ const MODELS = [
   { id: "openai/gpt-5.5-pro", object: "model", owned_by: "openrouter" },
   { id: "deepseek/deepseek-v4-pro", object: "model", owned_by: "openrouter" },
   { id: "deepseek/deepseek-v4-flash", object: "model", owned_by: "openrouter" },
+  { id: "anthropic/claude-opus-4.7", object: "model", owned_by: "openrouter" },
+  { id: "gemini-3.1-pro-preview", object: "model", owned_by: "google" },
 ];
 
 function checkAuth(req: Router.Request, res: Router.Response): boolean {
@@ -170,8 +182,9 @@ router.post("/chat/completions", async (req, res) => {
   const forceThinking = rawModel.endsWith(THINKING_SUFFIX);
   const model = forceThinking ? rawModel.slice(0, -THINKING_SUFFIX.length) : rawModel;
 
-  const isAnthropic = model.startsWith("claude");
   const isOpenRouter = OPENROUTER_MODELS.has(model);
+  const isGemini = GEMINI_MODELS.has(model);
+  const isAnthropic = model.startsWith("claude") && !isOpenRouter;
 
   // Claude 4.7+ uses a new thinking API: thinking.type="adaptive" plus
   // output_config.effort instead of the old enabled+budget_tokens form.
@@ -348,6 +361,194 @@ router.post("/chat/completions", async (req, res) => {
             prompt_tokens: response.usage?.input_tokens ?? 0,
             completion_tokens: response.usage?.output_tokens ?? 0,
             total_tokens: (response.usage?.input_tokens ?? 0) + (response.usage?.output_tokens ?? 0),
+          },
+        });
+      }
+    } else if (isGemini) {
+      // Native Gemini API: convert OpenAI request -> Gemini, stream back as
+      // OpenAI-format SSE chunks. Forwards `thought:true` parts as
+      // reasoning_content for CherryStudio / Kelivo CoT display.
+      type GeminiPart =
+        | { text: string; thought?: boolean }
+        | { inlineData: { mimeType: string; data: string } }
+        | { fileData: { mimeType?: string; fileUri: string } };
+      type GeminiContent = { role: "user" | "model"; parts: GeminiPart[] };
+
+      function toGeminiParts(content: string | OAIContentPart[]): GeminiPart[] {
+        if (typeof content === "string") return [{ text: content }];
+        return content.map((p): GeminiPart => {
+          if (p.type === "text") return { text: p.text };
+          const url = p.image_url.url;
+          if (url.startsWith("data:")) {
+            const commaIdx = url.indexOf(",");
+            const data = url.slice(commaIdx + 1);
+            const mimeType = detectMediaType(data);
+            return { inlineData: { mimeType, data } };
+          }
+          return { fileData: { fileUri: url } };
+        });
+      }
+
+      const systemText = messages
+        .filter((m) => m.role === "system")
+        .map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("")))
+        .join("\n");
+      const contents: GeminiContent[] = messages
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({
+          role: m.role === "assistant" ? "model" : "user",
+          parts: toGeminiParts(m.content),
+        }));
+
+      // Map common OpenAI sampling fields into Gemini's generationConfig.
+      // Anything the client puts in `generationConfig` overrides our mapping.
+      const r = rest as Record<string, unknown>;
+      const baseGenCfg: Record<string, unknown> = {};
+      if (typeof r.temperature === "number") baseGenCfg.temperature = r.temperature;
+      if (typeof r.top_p === "number") baseGenCfg.topP = r.top_p;
+      if (typeof r.top_k === "number") baseGenCfg.topK = r.top_k;
+      if (typeof r.frequency_penalty === "number") baseGenCfg.frequencyPenalty = r.frequency_penalty;
+      if (typeof r.presence_penalty === "number") baseGenCfg.presencePenalty = r.presence_penalty;
+      if (typeof r.seed === "number") baseGenCfg.seed = r.seed;
+      if (max_tokens !== undefined) baseGenCfg.maxOutputTokens = max_tokens;
+      if (Array.isArray(r.stop)) baseGenCfg.stopSequences = r.stop;
+      else if (typeof r.stop === "string") baseGenCfg.stopSequences = [r.stop];
+      const userGenCfg = (r.generationConfig as Record<string, unknown> | undefined) ?? {};
+      const generationConfig = { ...baseGenCfg, ...userGenCfg };
+
+      const body: Record<string, unknown> = { contents };
+      if (Object.keys(generationConfig).length > 0) body.generationConfig = generationConfig;
+      if (systemText) body.systemInstruction = { parts: [{ text: systemText }] };
+      // Pass through Gemini-native fields if client supplied them.
+      for (const k of ["safetySettings", "tools", "toolConfig", "cachedContent", "labels", "routingConfig"] as const) {
+        if (r[k] !== undefined) body[k] = r[k];
+      }
+
+      const action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
+      const url = `${GEMINI_BASE_URL}/models/${model}:${action}`;
+      const upstream = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": GEMINI_API_KEY,
+        },
+        body: JSON.stringify(body),
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        const errText = await upstream.text().catch(() => "");
+        throw Object.assign(new Error(`Gemini upstream ${upstream.status}: ${errText.slice(0, 500)}`), { status: upstream.status });
+      }
+
+      const chunkId = `chatcmpl-${Date.now()}`;
+      const created = Math.floor(Date.now() / 1000);
+
+      type GeminiResp = {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          finishReason?: string;
+        }>;
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+      };
+
+      function emitFromCandidate(payload: GeminiResp, finalize: boolean) {
+        const cand = payload.candidates?.[0];
+        const parts = cand?.content?.parts ?? [];
+        for (const part of parts) {
+          if (typeof part.text !== "string" || part.text.length === 0) continue;
+          const delta: Record<string, unknown> = part.thought
+            ? { reasoning_content: part.text }
+            : { content: part.text };
+          const chunk = {
+            id: chunkId,
+            object: "chat.completion.chunk",
+            created,
+            model: rawModel,
+            choices: [{ index: 0, delta, finish_reason: null }],
+          };
+          res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+          flushRes(res);
+        }
+        if (finalize) {
+          const finishReason = cand?.finishReason === "STOP" || !cand?.finishReason ? "stop" : cand.finishReason.toLowerCase();
+          const finalChunk = {
+            id: chunkId,
+            object: "chat.completion.chunk",
+            created,
+            model: rawModel,
+            choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+          };
+          res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
+          res.write("data: [DONE]\n\n");
+        }
+      }
+
+      if (stream) {
+        const reader = upstream.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        // Parse SSE: lines beginning with "data: " followed by blank line.
+        // eslint-disable-next-line no-constant-condition
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf("\n")) !== -1) {
+            const line = buf.slice(0, idx).trimEnd();
+            buf = buf.slice(idx + 1);
+            if (!line.startsWith("data:")) continue;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr) continue;
+            try {
+              const payload = JSON.parse(payloadStr) as GeminiResp;
+              emitFromCandidate(payload, false);
+            } catch (e) {
+              req.log.warn({ err: String(e), line: payloadStr.slice(0, 200) }, "gemini SSE parse failed");
+            }
+          }
+        }
+        // Final chunk with finish_reason.
+        const finalChunk = {
+          id: chunkId,
+          object: "chat.completion.chunk",
+          created,
+          model: rawModel,
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        };
+        res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+      } else {
+        const payload = (await upstream.json()) as GeminiResp;
+        const cand = payload.candidates?.[0];
+        const parts = cand?.content?.parts ?? [];
+        let answerText = "";
+        let thinkingText = "";
+        for (const p of parts) {
+          if (typeof p.text !== "string") continue;
+          if (p.thought) thinkingText += p.text;
+          else answerText += p.text;
+        }
+        const usage = payload.usageMetadata;
+        res.json({
+          id: chunkId,
+          object: "chat.completion",
+          created,
+          model: rawModel,
+          choices: [{
+            index: 0,
+            message: {
+              role: "assistant",
+              content: answerText,
+              ...(thinkingText ? { reasoning_content: thinkingText } : {}),
+            },
+            finish_reason: cand?.finishReason === "STOP" || !cand?.finishReason ? "stop" : cand.finishReason.toLowerCase(),
+          }],
+          usage: {
+            prompt_tokens: usage?.promptTokenCount ?? 0,
+            completion_tokens: usage?.candidatesTokenCount ?? 0,
+            total_tokens: usage?.totalTokenCount ?? 0,
           },
         });
       }

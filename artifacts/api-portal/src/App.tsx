@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 const MODELS = [
+  { id: "gpt-5.5", provider: "openai" },
   { id: "gpt-5.2", provider: "openai" },
   { id: "gpt-5-mini", provider: "openai" },
   { id: "gpt-5-nano", provider: "openai" },
@@ -17,6 +18,8 @@ const MODELS = [
   { id: "openai/gpt-5.5-pro", provider: "openrouter" },
   { id: "deepseek/deepseek-v4-pro", provider: "openrouter" },
   { id: "deepseek/deepseek-v4-flash", provider: "openrouter" },
+  { id: "anthropic/claude-opus-4.7", provider: "openrouter" },
+  { id: "gemini-3.1-pro-preview", provider: "google" },
 ];
 
 function useCopy(text: string, timeout = 1500) {
